@@ -205,6 +205,7 @@ def make_stem(name, x, y, height, base_radius, lean, material, node_material, le
             vi = mesh.loops[loop_index].vertex_index
             uv_layer.data[loop_index].uv = uv_by_vertex[vi]
     obj = bpy.data.objects.new(name + ' | segmented culm', mesh)
+    mesh.name = obj.name
     collection.objects.link(obj)
     obj.data.materials.append(material)
     obj['internode_count'] = segment_count
@@ -217,6 +218,7 @@ def make_stem(name, x, y, height, base_radius, lean, material, node_material, le
                                          location=(x + lean[0] * t * t, y + lean[1] * t * t, node_z))
         collar = bpy.context.object
         collar.name = name + ' | raised node collar %02d' % (index + 1)
+        collar.data.name = collar.name
         for old_collection in list(collar.users_collection):
             old_collection.objects.unlink(collar)
         collection.objects.link(collar)
@@ -308,6 +310,7 @@ def make_stem(name, x, y, height, base_radius, lean, material, node_material, le
     twig_mesh.from_pydata(branch_vertices, [], branch_faces)
     twig_mesh.update()
     twigs = bpy.data.objects.new(name + ' | fine branches', twig_mesh)
+    twig_mesh.name = twigs.name
     collection.objects.link(twigs)
     twigs.data.materials.append(node_material)
     for polygon in twig_mesh.polygons:
@@ -326,6 +329,7 @@ def make_stem(name, x, y, height, base_radius, lean, material, node_material, le
             vi = leaf_mesh.loops[loop_index].vertex_index
             uv_layer.data[loop_index].uv = leaf_uvs[vi]
     leaves = bpy.data.objects.new(name + ' | pointed leaf sprays', leaf_mesh)
+    leaf_mesh.name = leaves.name
     collection.objects.link(leaves)
     leaves.data.materials.append(leaf_material)
     leaves['foliage'] = 'Narrow pointed leaves with central midrib and fine side veins.'

@@ -48,6 +48,7 @@ function BlenderWorldMap() {
 
 type BambooTemplate = {
   name: string;
+  variant: number;
   height: number;
   radius: number;
   stem: THREE.BufferGeometry;
@@ -72,14 +73,17 @@ function BambooGroves() {
     const allMeshes: THREE.Mesh[] = [];
     scene.traverse(object => { if (object instanceof THREE.Mesh) allMeshes.push(object); });
     const names = ['01 | slender young bamboo', '02 | mature bamboo', '03 | tall broad bamboo'];
-    return names.map(name => {
+    return names.flatMap((name, variant) => {
       const matches = allMeshes.filter(mesh => mesh.name.startsWith(name));
-      const find = (suffix: string) => {
-        const match = matches.find(mesh => mesh.name.includes(suffix));
-        if (!match) throw new Error(`Missing ${suffix} mesh for ${name}`);
-        return match;
-      };
-      const stemSource = find('segmented culm');
+      const find = (...suffixes: string[]) => matches.find(mesh => suffixes.some(suffix => mesh.name.includes(suffix)));
+      const stemSource = find('segmented culm', 'internodes and fiber surface');
+      const branchSource = find('fine branches', 'twigs');
+      const leafSource = find('pointed leaf sprays', 'pointed foliage');
+      const collarSources = matches.filter(mesh => mesh.name.includes('raised node collar'));
+      if (!stemSource || !branchSource || !leafSource || collarSources.length === 0) {
+        console.error(`Incomplete bamboo GLB variant: ${name}`, matches.map(mesh => mesh.name));
+        return [];
+      }
       const stemBounds = new THREE.Box3().setFromObject(stemSource);
       const base = new THREE.Vector3(
         (stemBounds.min.x + stemBounds.max.x) * 0.5,
@@ -92,17 +96,18 @@ function BambooGroves() {
         geometry.translate(-base.x, -base.y, -base.z);
         return geometry;
       };
-      const branchSource = find('fine branches');
-      const leafSource = find('pointed leaf sprays');
-      const collarSources = matches.filter(mesh => mesh.name.includes('raised node collar'));
       const collarGeometries = collarSources.map(localGeometry);
       const nodes = mergeGeometries(collarGeometries, false);
-      if (!nodes) throw new Error(`Unable to combine node collars for ${name}`);
+      if (!nodes) {
+        console.error(`Unable to combine bamboo node collars: ${name}`);
+        return [];
+      }
       const leafMaterial = leafSource.material instanceof THREE.Material ? leafSource.material.clone() : leafSource.material[0].clone();
       if (leafMaterial instanceof THREE.MeshStandardMaterial) leafMaterial.side = THREE.DoubleSide;
       const size = stemBounds.getSize(new THREE.Vector3());
       return {
         name,
+        variant,
         height: size.y,
         radius: Math.max(size.x, size.z) * 0.5,
         stem: localGeometry(stemSource),
@@ -143,7 +148,7 @@ function BambooGroves() {
     return stalks;
   }, []);
 
-  const placementsByVariant = useMemo(() => templates.map((_, variant) => data.filter(stalk => stalk.variant === variant)), [data, templates]);
+  const placementsByVariant = useMemo(() => templates.map(template => data.filter(stalk => stalk.variant === template.variant)), [data, templates]);
 
   useLayoutEffect(() => {
     if (stemMeshes.current.length < templates.length) return;
