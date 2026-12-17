@@ -24,3 +24,4 @@ Open the Vite URL in two browser tabs. Each client starts in solo mode; choose *
 - Player positions and facing are synchronized; remote avatars are smoothed on each client.
 - Room chat is relayed live, with messages limited to 160 characters.
 - Room state and chat history are temporary. They are not persisted after the room empties or the server restarts.
+- The 200 × 200 meter terrain and winding trail are authored in Blender and exported to `public/models/environment/bamboo-world-map.glb`. Regenerate them with Blender 5.3 using `tools/blender/create_world_map.py`.

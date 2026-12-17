@@ -3,6 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Callbacks, Client, type Room } from '@colyseus/sdk';
 import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BambooWorldState, NetworkPlayer } from './shared/worldState';
 import { PLAYER_WORLD_LIMIT, WORLD_SIZE } from './shared/worldConstants';
 import './App.css';
@@ -10,7 +11,17 @@ import './App.css';
 const WORLD = WORLD_SIZE;
 
 function terrainHeight(x: number, z: number) {
-  return 0.58 * Math.sin(x * 0.043) * Math.cos(z * 0.037) + 0.34 * Math.sin((x + z) * 0.073) + 0.16 * Math.cos(x * 0.12 + z * 0.08);
+  let height = 0.58 * Math.sin(x * 0.043) * Math.cos(z * 0.037)
+    + 0.34 * Math.sin((x + z) * 0.073)
+    + 0.16 * Math.cos(x * 0.12 + z * 0.08);
+  const mounds: [number, number, number, number, number][] = [
+    [-58, 42, 0.62, 25, 22], [58, -38, 0.74, 27, 23],
+    [-30, -72, 0.48, 24, 18], [66, 68, 0.56, 22, 25],
+  ];
+  for (const [cx, cz, peak, sx, sz] of mounds) {
+    height += peak * Math.exp(-0.5 * (((x - cx) / sx) ** 2 + ((z - cz) / sz) ** 2));
+  }
+  return height;
 }
 
 function pathCenter(z: number) {
@@ -22,81 +33,90 @@ function seededRandom(initial: number) {
   return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 }
 
-function Terrain() {
-  const geometry = useMemo(() => {
-    const geo = new THREE.PlaneGeometry(WORLD, WORLD, 190, 190);
-    const pos = geo.attributes.position;
-    const colors: number[] = [];
-    const base = new THREE.Color();
-    const grass = new THREE.Color('#66754a');
-    const soil = new THREE.Color('#65543c');
-    const moss = new THREE.Color('#778052');
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = -pos.getY(i);
-      const y = terrainHeight(x, z);
-      // PlaneGeometry's local Z becomes world Y after the rotation below.
-      pos.setZ(i, y);
-      const variation = Math.sin(x * 0.29 + Math.cos(z * 0.18)) * Math.cos(z * 0.31) * 0.055;
-      const blend = 0.5 + 0.5 * Math.sin(x * 0.08) * Math.cos(z * 0.095) + variation;
-      base.copy(grass).lerp(moss, THREE.MathUtils.clamp(blend * 0.45, 0, 0.45));
-      const pathDistance = Math.abs(x - pathCenter(z));
-      if (pathDistance < 2.9) base.lerp(soil, 1 - THREE.MathUtils.smoothstep(pathDistance, 2.25, 2.9));
-      base.multiplyScalar(0.94 + variation * 0.7);
-      colors.push(base.r, base.g, base.b);
-    }
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
-    return geo;
-  }, []);
-  return <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-    <meshStandardMaterial vertexColors roughness={0.96} metalness={0} />
-  </mesh>;
+function BlenderWorldMap() {
+  const { scene } = useGLTF('/models/environment/bamboo-world-map.glb');
+  useLayoutEffect(() => {
+    scene.traverse(object => {
+      if (object instanceof THREE.Mesh) {
+        object.receiveShadow = true;
+        object.castShadow = object.name === 'Forest Path';
+      }
+    });
+  }, [scene]);
+  return <primitive object={scene} />;
 }
 
-function Path() {
-  const geometry = useMemo(() => {
-    const rand = seededRandom(1917);
-    const vertices: number[] = [];
-    const indices: number[] = [];
-    const color = new THREE.Color();
-    const colors: number[] = [];
-    const steps = 360;
-    for (let i = 0; i <= steps; i++) {
-      const z = -WORLD / 2 + (WORLD * i) / steps;
-      const center = pathCenter(z);
-      const width = 3.6 + Math.sin(z * 0.12) * 0.45 + (rand() - 0.5) * 0.18;
-      for (const side of [-1, 1]) {
-        const x = center + side * width * (0.5 + (rand() - 0.5) * 0.07);
-        vertices.push(x, terrainHeight(x, z) + 0.035, z);
-        const tint = 0.9 + rand() * 0.19;
-        color.set('#8c7655').multiplyScalar(tint);
-        colors.push(color.r, color.g, color.b);
-      }
-      if (i < steps) {
-        const a = i * 2;
-        indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
-  }, []);
-  return <mesh geometry={geometry} receiveShadow>
-    <meshStandardMaterial vertexColors roughness={1} side={THREE.DoubleSide} />
-  </mesh>;
-}
-
-type BambooTransform = { x: number; z: number; y: number; height: number; radius: number; leanX: number; leanZ: number; rotation: number; color: THREE.Color };
+type BambooTemplate = {
+  name: string;
+  height: number;
+  radius: number;
+  stem: THREE.BufferGeometry;
+  branches: THREE.BufferGeometry;
+  leaves: THREE.BufferGeometry;
+  nodes: THREE.BufferGeometry;
+  stemMaterial: THREE.Material;
+  branchMaterial: THREE.Material;
+  leafMaterial: THREE.Material;
+  nodeMaterial: THREE.Material;
+};
+type BambooPlacement = { x: number; z: number; y: number; scale: number; rotation: number; variant: number };
 
 function BambooGroves() {
-  const culms = useRef<THREE.InstancedMesh>(null);
-  const nodes = useRef<THREE.InstancedMesh>(null);
-  const branches = useRef<THREE.InstancedMesh>(null);
-  const leaves = useRef<THREE.InstancedMesh>(null);
+  const { scene } = useGLTF('/models/environment/bamboo-design.glb');
+  const stemMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const nodeMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const branchMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const leafMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const templates = useMemo<BambooTemplate[]>(() => {
+    scene.updateMatrixWorld(true);
+    const allMeshes: THREE.Mesh[] = [];
+    scene.traverse(object => { if (object instanceof THREE.Mesh) allMeshes.push(object); });
+    const names = ['01 | slender young bamboo', '02 | mature bamboo', '03 | tall broad bamboo'];
+    return names.map(name => {
+      const matches = allMeshes.filter(mesh => mesh.name.startsWith(name));
+      const find = (suffix: string) => {
+        const match = matches.find(mesh => mesh.name.includes(suffix));
+        if (!match) throw new Error(`Missing ${suffix} mesh for ${name}`);
+        return match;
+      };
+      const stemSource = find('segmented culm');
+      const stemBounds = new THREE.Box3().setFromObject(stemSource);
+      const base = new THREE.Vector3(
+        (stemBounds.min.x + stemBounds.max.x) * 0.5,
+        stemBounds.min.y,
+        (stemBounds.min.z + stemBounds.max.z) * 0.5,
+      );
+      const localGeometry = (mesh: THREE.Mesh) => {
+        const geometry = mesh.geometry.clone();
+        geometry.applyMatrix4(mesh.matrixWorld);
+        geometry.translate(-base.x, -base.y, -base.z);
+        return geometry;
+      };
+      const branchSource = find('fine branches');
+      const leafSource = find('pointed leaf sprays');
+      const collarSources = matches.filter(mesh => mesh.name.includes('raised node collar'));
+      const collarGeometries = collarSources.map(localGeometry);
+      const nodes = mergeGeometries(collarGeometries, false);
+      if (!nodes) throw new Error(`Unable to combine node collars for ${name}`);
+      const leafMaterial = leafSource.material instanceof THREE.Material ? leafSource.material.clone() : leafSource.material[0].clone();
+      if (leafMaterial instanceof THREE.MeshStandardMaterial) leafMaterial.side = THREE.DoubleSide;
+      const size = stemBounds.getSize(new THREE.Vector3());
+      return {
+        name,
+        height: size.y,
+        radius: Math.max(size.x, size.z) * 0.5,
+        stem: localGeometry(stemSource),
+        branches: localGeometry(branchSource),
+        leaves: localGeometry(leafSource),
+        nodes,
+        stemMaterial: stemSource.material instanceof THREE.Material ? stemSource.material : stemSource.material[0],
+        branchMaterial: branchSource.material instanceof THREE.Material ? branchSource.material : branchSource.material[0],
+        leafMaterial,
+        nodeMaterial: collarSources[0].material instanceof THREE.Material ? collarSources[0].material : collarSources[0].material[0],
+      };
+    });
+  }, [scene]);
+
   const data = useMemo(() => {
     const rand = seededRandom(4821);
     const mapScale = WORLD / 150;
@@ -104,8 +124,7 @@ function BambooGroves() {
       [-43, -42, 15], [-14, -48, 12], [29, -40, 16],
       [-46, 13, 15], [-12, 35, 13], [35, 27, 17], [-3, -1, 12],
     ].map(([x, z, radius]) => [x * mapScale, z * mapScale, radius]);
-    const colors = ['#557443', '#68834b', '#789257', '#4e6d3e', '#84965d'].map(c => new THREE.Color(c));
-    const stalks: BambooTransform[] = [];
+    const stalks: BambooPlacement[] = [];
     for (const [cx, cz, radius] of clusters) {
       const attempts = Math.round(radius * radius * 2.9);
       for (let i = 0; i < attempts; i++) {
@@ -117,198 +136,112 @@ function BambooGroves() {
         if (Math.abs(x - pathCenter(z)) < 5.4) continue;
         if (Math.hypot(x - 2.15, z - 1.7) < 9) continue;
         if (Math.hypot(x - cx, z - cz) < 2 && rand() < 0.3) continue;
-        const color = colors[Math.floor(rand() * colors.length)].clone().multiplyScalar(0.92 + rand() * 0.15);
-        stalks.push({ x, z, y: terrainHeight(x, z), height: 9 + rand() * 7.5, radius: 0.085 + rand() * 0.045, leanX: (rand() - 0.5) * 0.12, leanZ: (rand() - 0.5) * 0.12, rotation: rand() * Math.PI * 2, color });
+        if (rand() > 0.38) continue;
+        stalks.push({ x, z, y: terrainHeight(x, z), scale: 0.82 + rand() * 0.58, rotation: rand() * Math.PI * 2, variant: Math.floor(rand() * 3) });
       }
     }
     return stalks;
   }, []);
 
-  const internodeHeights = useMemo(() => data.map(stalk => {
-    const step = 1.45 + (stalk.height - 9) * 0.035;
-    const heights: number[] = [];
-    for (let h = step; h < stalk.height - 0.5; h += step) heights.push(h);
-    return heights;
-  }), [data]);
-
-  const stemGeometry = useMemo(() => {
-    const geometry = new THREE.CylinderGeometry(0.12, 0.145, 1, 24, 36, false);
-    const positions = geometry.attributes.position;
-    const colors: number[] = [];
-    const color = new THREE.Color();
-    for (let i = 0; i < positions.count; i++) {
-      const x = positions.getX(i);
-      const y = positions.getY(i) + 0.5;
-      const z = positions.getZ(i);
-      const angle = Math.atan2(z, x);
-      const fiber = 0.94 + 0.035 * Math.sin(angle * 37 + 1.2) + 0.018 * Math.sin(angle * 91 + y * 7);
-      const nodeBand = Math.max(0, Math.cos((y * 7.2 + 0.02) * Math.PI * 2)) ** 16 * 0.12;
-      color.setRGB(fiber + nodeBand, fiber + nodeBand, fiber + nodeBand);
-      colors.push(color.r, color.g, color.b);
-      const taper = 1 - y * 0.075 + Math.sin(y * Math.PI * 14) * 0.008;
-      positions.setXYZ(i, x * taper, positions.getY(i), z * taper);
-    }
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.computeVertexNormals();
-    return geometry;
-  }, []);
-
-  const leafGeometry = useMemo(() => {
-    const geometry = new THREE.BufferGeometry();
-    const positions: number[] = [];
-    const indices: number[] = [];
-    const colors: number[] = [];
-    const rows = 8;
-    for (let row = 0; row <= rows; row++) {
-      const t = row / rows;
-      const width = 0.14 * Math.sin(Math.PI * t) ** 0.8;
-      const bend = 0.12 * Math.sin(Math.PI * t);
-      positions.push(-width, t, bend, 0, t, bend + 0.025, width, t, bend);
-      const shade = 0.84 + 0.16 * Math.sin(Math.PI * t);
-      for (let side = 0; side < 3; side++) colors.push(shade * (side === 1 ? 1.1 : 1), shade * (side === 1 ? 1.1 : 1), shade * (side === 1 ? 1.1 : 1));
-      if (row < rows) {
-        const a = row * 3;
-        indices.push(a, a + 1, a + 3, a + 1, a + 4, a + 3, a + 1, a + 2, a + 4, a + 2, a + 5, a + 4);
-      }
-    }
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.setIndex(indices);
-    geometry.computeVertexNormals();
-    return geometry;
-  }, []);
-
-  const fiberTexture = useMemo(() => {
-    const width = 128;
-    const height = 256;
-    const pixels = new Uint8Array(width * height * 4);
-    const rand = seededRandom(9201);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const stripe = Math.sin((x / width) * Math.PI * 2 * 21 + Math.sin(x * 0.17) * 0.35);
-        const fleck = (rand() - 0.5) * 13;
-        const value = THREE.MathUtils.clamp(221 + stripe * 8 + fleck, 180, 255);
-        const offset = (y * width + x) * 4;
-        pixels[offset] = value;
-        pixels[offset + 1] = value;
-        pixels[offset + 2] = value;
-        pixels[offset + 3] = 255;
-      }
-    }
-    const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(1.3, 1);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
-    texture.needsUpdate = true;
-    return texture;
-  }, []);
+  const placementsByVariant = useMemo(() => templates.map((_, variant) => data.filter(stalk => stalk.variant === variant)), [data, templates]);
 
   useLayoutEffect(() => {
-    if (!culms.current || !nodes.current || !branches.current || !leaves.current) return;
-    const culmMesh = culms.current;
-    const nodeMesh = nodes.current;
-    const branchMesh = branches.current;
-    const leafMesh = leaves.current;
+    if (stemMeshes.current.length < templates.length) return;
     const stem = new THREE.Object3D();
-    const node = new THREE.Object3D();
-    const branch = new THREE.Object3D();
-    const leaf = new THREE.Object3D();
-    let nodeIndex = 0;
-    let branchIndex = 0;
-    let leafIndex = 0;
-    data.forEach((stalk, stalkIndex) => {
-      stem.position.set(stalk.x, stalk.y + stalk.height / 2, stalk.z);
-      stem.rotation.set(stalk.leanX, stalk.rotation, stalk.leanZ);
-      stem.scale.set(stalk.radius / 0.12, stalk.height, stalk.radius / 0.12);
-      stem.updateMatrix();
-      culmMesh.setMatrixAt(stalkIndex, stem.matrix);
-      culmMesh.setColorAt(stalkIndex, stalk.color);
-      for (const h of internodeHeights[stalkIndex]) {
-        node.position.set(stalk.x, stalk.y + h, stalk.z);
-        node.rotation.set(stalk.leanX, stalk.rotation, stalk.leanZ);
-        node.scale.set(stalk.radius / 0.12, 1, stalk.radius / 0.12);
-        node.updateMatrix();
-        nodeMesh.setMatrixAt(nodeIndex, node.matrix);
-        nodeMesh.setColorAt(nodeIndex++, stalk.color.clone().multiplyScalar(1.16));
-        if (h > stalk.height * 0.48) {
-          for (let j = 0; j < 3; j++) {
-            const angle = stalk.rotation + j * 2.1 + (stalk.x * 0.11);
-            const direction = new THREE.Vector3(Math.cos(angle) * (0.72 + j * 0.12), 0.68 + j * 0.13, Math.sin(angle) * (0.72 + j * 0.12)).normalize();
-            if (j === 0) {
-              branch.position.set(stalk.x, stalk.y + h + 0.22, stalk.z);
-              branch.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
-              branch.scale.set(stalk.radius * 0.2, 0.9 + j * 0.14, stalk.radius * 0.2);
-              branch.position.addScaledVector(direction, (0.9 + j * 0.14) * 0.5);
-              branch.updateMatrix();
-              branchMesh.setMatrixAt(branchIndex, branch.matrix);
-              branchMesh.setColorAt(branchIndex++, stalk.color.clone().multiplyScalar(0.8));
-            }
-            const tip = new THREE.Vector3(stalk.x, stalk.y + h + 0.2, stalk.z).addScaledVector(direction, 0.48 + j * 0.13);
-            const leafDirection = direction.clone().add(new THREE.Vector3(Math.cos(angle + j) * 0.5, 0.2 - j * 0.08, Math.sin(angle + j) * 0.5)).normalize();
-            leaf.position.copy(tip);
-            leaf.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), leafDirection);
-            leaf.rotateY(j * 0.11);
-            leaf.scale.set(0.78 + j * 0.1, 0.9 + ((nodeIndex + j) % 4) * 0.13, 0.78 + j * 0.1);
-            leaf.updateMatrix();
-            leafMesh.setMatrixAt(leafIndex, leaf.matrix);
-            leafMesh.setColorAt(leafIndex++, new THREE.Color(j === 1 ? '#7a9654' : '#587843').multiplyScalar(0.88 + ((nodeIndex + j) % 5) * 0.045));
-          }
-        }
+    placementsByVariant.forEach((placements, variant) => {
+      const stemMesh = stemMeshes.current[variant];
+      const nodeMesh = nodeMeshes.current[variant];
+      const branchMesh = branchMeshes.current[variant];
+      const leafMesh = leafMeshes.current[variant];
+      if (!stemMesh || !nodeMesh || !branchMesh || !leafMesh) return;
+      placements.forEach((stalk, index) => {
+        stem.position.set(stalk.x, stalk.y, stalk.z);
+        stem.rotation.set(0, stalk.rotation, 0);
+        stem.scale.setScalar(stalk.scale);
+        stem.updateMatrix();
+        stemMesh.setMatrixAt(index, stem.matrix);
+        nodeMesh.setMatrixAt(index, stem.matrix);
+        branchMesh.setMatrixAt(index, stem.matrix);
+        leafMesh.setMatrixAt(index, stem.matrix);
+      });
+      for (const mesh of [stemMesh, nodeMesh, branchMesh, leafMesh]) {
+        mesh.count = placements.length;
+        mesh.instanceMatrix.needsUpdate = true;
       }
     });
-    culmMesh.instanceMatrix.needsUpdate = true;
-    nodeMesh.instanceMatrix.needsUpdate = true;
-    branchMesh.instanceMatrix.needsUpdate = true;
-    leafMesh.instanceMatrix.needsUpdate = true;
-    if (culmMesh.instanceColor) culmMesh.instanceColor.needsUpdate = true;
-    if (nodeMesh.instanceColor) nodeMesh.instanceColor.needsUpdate = true;
-    if (branchMesh.instanceColor) branchMesh.instanceColor.needsUpdate = true;
-    if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true;
-  }, [data, internodeHeights]);
+  }, [placementsByVariant, templates.length]);
 
-  const nodeCount = internodeHeights.reduce((sum, heights) => sum + heights.length, 0);
-  const branchCount = internodeHeights.reduce((sum, heights, index) => sum + heights.filter(h => h > data[index].height * 0.48).length, 0);
-  const leafCount = branchCount * 3;
-  return <>
-    <instancedMesh ref={culms} args={[undefined, undefined, data.length]} castShadow receiveShadow>
-      <primitive object={stemGeometry} attach="geometry" />
-      <meshStandardMaterial map={fiberTexture} color="#ffffff" roughness={0.56} metalness={0.01} vertexColors />
-    </instancedMesh>
-    <instancedMesh ref={nodes} args={[undefined, undefined, nodeCount]} castShadow>
-      <torusGeometry args={[0.132, 0.026, 8, 18]} />
-      <meshStandardMaterial color="#ffffff" roughness={0.52} vertexColors />
-    </instancedMesh>
-    <instancedMesh ref={branches} args={[undefined, undefined, branchCount]}>
-      <cylinderGeometry args={[0.022, 0.038, 1, 7]} />
-      <meshStandardMaterial color="#ffffff" roughness={0.69} vertexColors />
-    </instancedMesh>
-    <instancedMesh ref={leaves} args={[undefined, undefined, leafCount]}>
-      <primitive object={leafGeometry} attach="geometry" />
-      <meshStandardMaterial color="#ffffff" roughness={0.72} vertexColors side={THREE.DoubleSide} />
-    </instancedMesh>
-  </>;
+  return <group>
+    {templates.map((template, index) => {
+      const count = placementsByVariant[index].length;
+      return <group key={template.name}>
+        <instancedMesh ref={mesh => { stemMeshes.current[index] = mesh; }} args={[template.stem, template.stemMaterial, count]} castShadow receiveShadow />
+        <instancedMesh ref={mesh => { nodeMeshes.current[index] = mesh; }} args={[template.nodes, template.nodeMaterial, count]} castShadow receiveShadow />
+        <instancedMesh ref={mesh => { branchMeshes.current[index] = mesh; }} args={[template.branches, template.branchMaterial, count]} />
+        <instancedMesh ref={mesh => { leafMeshes.current[index] = mesh; }} args={[template.leaves, template.leafMaterial, count]} />
+      </group>;
+    })}
+  </group>;
+}
+
+function createGrassGeometry() {
+  const geometry = new THREE.BufferGeometry();
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const base = new THREE.Color('#82985a');
+  const tip = new THREE.Color('#b2ba78');
+  const bladeCount = 5;
+  const segments = 3;
+  for (let blade = 0; blade < bladeCount; blade++) {
+    const angle = (blade / bladeCount) * Math.PI * 2;
+    const outwardX = Math.cos(angle);
+    const outwardZ = Math.sin(angle);
+    const sideX = -outwardZ;
+    const sideZ = outwardX;
+    const width = 0.11 + (blade % 2) * 0.018;
+    const offset = positions.length / 3;
+    for (let segment = 0; segment <= segments; segment++) {
+      const t = segment / segments;
+      const centerX = outwardX * 0.3 * t * t;
+      const centerZ = outwardZ * 0.3 * t * t;
+      const halfWidth = width * (1 - t) + 0.003;
+      positions.push(centerX - sideX * halfWidth, t * 0.92, centerZ - sideZ * halfWidth);
+      positions.push(centerX + sideX * halfWidth, t * 0.92, centerZ + sideZ * halfWidth);
+      const color = base.clone().lerp(tip, t * 0.72);
+      colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+      if (segment < segments) {
+        const a = offset + segment * 2;
+        indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+  }
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 function ForestFloor() {
   const grass = useRef<THREE.InstancedMesh>(null);
   const leaves = useRef<THREE.InstancedMesh>(null);
   const rocks = useRef<THREE.InstancedMesh>(null);
+  const grassGeometry = useMemo(() => createGrassGeometry(), []);
   const scatter = useMemo(() => {
     const rand = seededRandom(831);
     const blades: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
     const litter: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
     const stones: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
-    const colors = ['#79864d', '#627947', '#8c8c55', '#536d40'];
+    const colors = ['#879d5d', '#789452', '#9ca968', '#6d894b', '#a8ad70'];
     for (let i = 0; i < 16000; i++) {
       const x = (rand() - 0.5) * (WORLD - 4);
       const z = (rand() - 0.5) * (WORLD - 4);
       if (Math.abs(x - pathCenter(z)) < 4.2) continue;
       const size = 0.14 + rand() * 0.4;
-      blades.push({ x, z, y: terrainHeight(x, z), size, rotation: rand() * Math.PI * 2, color: new THREE.Color(colors[Math.floor(rand() * colors.length)]).multiplyScalar(0.8 + rand() * 0.35) });
-      if (i < 3000) litter.push({ x: x + (rand() - 0.5) * 0.55, z: z + (rand() - 0.5) * 0.55, y: terrainHeight(x, z) + 0.025, size: 0.12 + rand() * 0.28, rotation: rand() * Math.PI, color: new THREE.Color(rand() > 0.5 ? '#95744c' : '#b19a65').multiplyScalar(0.82 + rand() * 0.3) });
-      if (i < 300) stones.push({ x, z, y: terrainHeight(x, z), size: 0.18 + rand() * 0.48, rotation: rand() * Math.PI, color: new THREE.Color(rand() > 0.5 ? '#777769' : '#8a826e') });
+      blades.push({ x, z, y: terrainHeight(x, z), size, rotation: rand() * Math.PI * 2, color: new THREE.Color(colors[Math.floor(rand() * colors.length)]).multiplyScalar(0.94 + rand() * 0.12) });
+      if (i < 3000) litter.push({ x: x + (rand() - 0.5) * 0.55, z: z + (rand() - 0.5) * 0.55, y: terrainHeight(x, z) + 0.025, size: 0.12 + rand() * 0.28, rotation: rand() * Math.PI, color: new THREE.Color(['#a88755', '#c2a96c', '#8e9a59', '#b69a61'][Math.floor(rand() * 4)]).multiplyScalar(0.9 + rand() * 0.16) });
+      if (i < 300) stones.push({ x, z, y: terrainHeight(x, z), size: 0.13 + rand() * 0.3, rotation: rand() * Math.PI, color: new THREE.Color(['#b6ad96', '#c7b99c', '#9e9d88', '#aaa184'][Math.floor(rand() * 4)]) });
     }
     return { blades, litter, stones };
   }, []);
@@ -318,11 +251,11 @@ function ForestFloor() {
     const place = (mesh: THREE.InstancedMesh | null, items: typeof scatter.blades, type: 'grass' | 'leaf' | 'rock') => {
       if (!mesh) return;
       items.forEach((item, index) => {
-        dummy.position.set(item.x, item.y + (type === 'grass' ? item.size * 0.32 : item.size * (type === 'rock' ? 0.23 : 0.08)), item.z);
+        dummy.position.set(item.x, item.y + (type === 'grass' ? 0.006 : item.size * (type === 'rock' ? 0.13 : 0.025)), item.z);
         dummy.rotation.set(type === 'leaf' ? -Math.PI / 2 : 0, item.rotation, type === 'leaf' ? (item.rotation % 0.4) : 0);
-        if (type === 'grass') dummy.scale.set(item.size * 0.46, item.size, item.size * 0.46);
+        if (type === 'grass') dummy.scale.set(item.size, item.size * 1.1, item.size);
         else if (type === 'leaf') dummy.scale.set(item.size * 0.55, item.size * 0.18, item.size);
-        else dummy.scale.set(item.size * 1.35, item.size * 0.68, item.size);
+        else dummy.scale.set(item.size * 1.35, item.size * 0.48, item.size);
         dummy.updateMatrix();
         mesh.setMatrixAt(index, dummy.matrix);
         mesh.setColorAt(index, item.color);
@@ -337,13 +270,13 @@ function ForestFloor() {
 
   return <>
     <instancedMesh ref={grass} args={[undefined, undefined, scatter.blades.length]}>
-      <coneGeometry args={[0.7, 1, 4]} /><meshStandardMaterial color="#ffffff" vertexColors roughness={1} />
+      <primitive object={grassGeometry} attach="geometry" /><meshStandardMaterial color="#ffffff" vertexColors roughness={0.88} side={THREE.DoubleSide} />
     </instancedMesh>
     <instancedMesh ref={leaves} args={[undefined, undefined, scatter.litter.length]} receiveShadow>
-      <planeGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" vertexColors roughness={1} side={THREE.DoubleSide} />
+      <planeGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" roughness={1} side={THREE.DoubleSide} />
     </instancedMesh>
     <instancedMesh ref={rocks} args={[undefined, undefined, scatter.stones.length]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" vertexColors roughness={0.96} />
+      <icosahedronGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" roughness={0.96} />
     </instancedMesh>
   </>;
 }
@@ -571,7 +504,7 @@ function Scene({
     <ambientLight intensity={0.48} color="#dce4c9" />
     <hemisphereLight args={['#dce8d5', '#3d4931', 1.05]} />
     <directionalLight position={[-35, 48, 24]} intensity={2.35} color="#ffe9bd" castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-88} shadow-camera-right={88} shadow-camera-top={88} shadow-camera-bottom={-88} shadow-bias={-0.00018} shadow-normalBias={0.025} />
-    <Terrain /><Path /><ForestFloor /><BambooGroves />
+    <BlenderWorldMap /><ForestFloor /><BambooGroves />
     <Suspense fallback={null}>
       <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} />
       {remotePlayers.map(player => <RemoteWanderer key={player.id} player={player} />)}

@@ -2,19 +2,27 @@ import { defineRoom, defineServer } from 'colyseus';
 import { BambooRoom } from './BambooRoom.js';
 
 const port = Number(process.env.MULTIPLAYER_PORT ?? 2567);
+const allowedOrigins = new Set(
+  (process.env.WEB_ORIGIN ?? 'http://localhost:5173,http://127.0.0.1:5173,https://bamboo-ruby-nine.vercel.app,https://bamboo-c1h2.vercel.app')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
 const server = defineServer({
   rooms: {
     bamboo_forest: defineRoom(BambooRoom),
   },
   express: (app) => {
     app.use((request, response, next) => {
-      const allowedOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
-      response.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      const origin = request.headers.origin;
+      if (origin && allowedOrigins.has(origin)) {
+        response.setHeader('Access-Control-Allow-Origin', origin);
+      }
       response.setHeader('Vary', 'Origin');
       response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       if (request.method === 'OPTIONS') {
-        response.sendStatus(204);
+        response.sendStatus(!origin || allowedOrigins.has(origin) ? 204 : 403);
         return;
       }
       next();
