@@ -2,12 +2,13 @@ import { defineRoom, defineServer } from 'colyseus';
 import { BambooRoom } from './BambooRoom.js';
 
 const port = Number(process.env.MULTIPLAYER_PORT ?? 2567);
-const allowedOrigins = new Set(
-  (process.env.WEB_ORIGIN ?? 'http://localhost:5173,http://127.0.0.1:5173,https://bamboo-ruby-nine.vercel.app,https://bamboo-c1h2.vercel.app')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean),
-);
+const allowedOrigins = new Set([
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'https://bamboo-ruby-nine.vercel.app',
+  'https://bamboo-c1h2.vercel.app',
+  ...(process.env.WEB_ORIGIN ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
+]);
 const server = defineServer({
   rooms: {
     bamboo_forest: defineRoom(BambooRoom),
