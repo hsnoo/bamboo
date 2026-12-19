@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Callbacks, Client, type Room } from '@colyseus/sdk';
 import { Html, useGLTF } from '@react-three/drei';
@@ -289,15 +289,22 @@ function ForestFloor() {
 type PlayerSample = { time: number; x: number; z: number; rotation: number };
 type PlayerSnapshot = { id: string; name: string; x: number; z: number; rotation: number; samples: PlayerSample[] };
 type ChatMessage = { id: string; name: string; text: string; sentAt: number };
+type MovementInput = { forward: number; strafe: number };
+
+function displayWandererName(name: string) {
+  return name.replace(/^탐색자(?=\s|$)/u, '산책자');
+}
 
 function Wanderer({
   onMove,
   onPosition,
   startPosition,
+  touchInput,
 }: {
   onMove: () => void;
   onPosition: (x: number, z: number, rotation: number) => void;
   startPosition: { x: number; z: number };
+  touchInput: MutableRefObject<MovementInput>;
 }) {
   const { scene } = useGLTF('/models/characters/explorer.glb');
   const player = useRef<THREE.Group>(null);
@@ -311,8 +318,6 @@ function Wanderer({
   const moved = useRef(false);
   const networkAccumulator = useRef(0);
   const networkDirty = useRef(false);
-  const [firstPerson, setFirstPerson] = useState(false);
-  const firstPersonRef = useRef(false);
   const { camera, gl } = useThree();
   const model = useMemo(() => {
     const clone = scene.clone(true);
@@ -338,11 +343,6 @@ function Wanderer({
     const down = (event: KeyboardEvent) => {
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [role="textbox"]'))) return;
-      if (event.code === 'KeyV' && !event.repeat) {
-        firstPersonRef.current = !firstPersonRef.current;
-        setFirstPerson(firstPersonRef.current);
-        return;
-      }
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
         event.preventDefault();
         keys.current.add(event.code);
@@ -393,14 +393,16 @@ function Wanderer({
     const group = player.current;
     if (!group) return;
     const input = keys.current;
-    const forward = Number(input.has('KeyW') || input.has('ArrowUp')) - Number(input.has('KeyS') || input.has('ArrowDown'));
-    const strafe = Number(input.has('KeyD') || input.has('ArrowRight')) - Number(input.has('KeyA') || input.has('ArrowLeft'));
+    const touch = touchInput.current;
+    const touchStrength = Math.min(Math.hypot(touch.forward, touch.strafe), 1);
+    const forward = Number(input.has('KeyW') || input.has('ArrowUp')) - Number(input.has('KeyS') || input.has('ArrowDown')) + touch.forward;
+    const strafe = Number(input.has('KeyD') || input.has('ArrowRight')) - Number(input.has('KeyA') || input.has('ArrowLeft')) + touch.strafe;
     if (forward || strafe) {
       networkDirty.current = true;
       const magnitude = Math.hypot(forward, strafe);
       const f = forward / magnitude;
       const s = strafe / magnitude;
-      const speed = input.has('ShiftLeft') || input.has('ShiftRight') ? 7.2 : 4.1;
+      const speed = input.has('ShiftLeft') || input.has('ShiftRight') || touchStrength >= 0.82 ? 7.2 : 4.1;
       const dx = (-Math.sin(cameraYaw.current) * f + Math.cos(cameraYaw.current) * s) * speed * delta;
       const dz = (-Math.cos(cameraYaw.current) * f - Math.sin(cameraYaw.current) * s) * speed * delta;
       group.position.x = THREE.MathUtils.clamp(group.position.x + dx, -PLAYER_WORLD_LIMIT, PLAYER_WORLD_LIMIT);
@@ -417,33 +419,22 @@ function Wanderer({
       networkDirty.current = false;
       onPosition(group.position.x, group.position.z, group.rotation.y);
     }
-    if (firstPersonRef.current) {
-      const eye = new THREE.Vector3(group.position.x, group.position.y + 2.35, group.position.z);
-      const viewDirection = new THREE.Vector3(
-        -Math.sin(cameraYaw.current) * Math.cos(cameraPitch.current),
-        -Math.sin(cameraPitch.current),
-        -Math.cos(cameraYaw.current) * Math.cos(cameraPitch.current),
-      );
-      camera.position.lerp(eye, 1 - Math.exp(-12 * delta));
-      camera.lookAt(eye.clone().add(viewDirection));
-    } else {
-      const focus = new THREE.Vector3(group.position.x, group.position.y + 1.55, group.position.z);
-      const horizontal = cameraDistance.current * Math.cos(cameraPitch.current);
-      const desired = new THREE.Vector3(
-        focus.x + Math.sin(cameraYaw.current) * horizontal,
-        focus.y + cameraDistance.current * Math.sin(cameraPitch.current),
-        focus.z + Math.cos(cameraYaw.current) * horizontal,
-      );
-      camera.position.lerp(desired, 1 - Math.exp(-5 * delta));
-      camera.lookAt(focus);
-    }
+    const focus = new THREE.Vector3(group.position.x, group.position.y + 1.55, group.position.z);
+    const horizontal = cameraDistance.current * Math.cos(cameraPitch.current);
+    const desired = new THREE.Vector3(
+      focus.x + Math.sin(cameraYaw.current) * horizontal,
+      focus.y + cameraDistance.current * Math.sin(cameraPitch.current),
+      focus.z + Math.cos(cameraYaw.current) * horizontal,
+    );
+    camera.position.lerp(desired, 1 - Math.exp(-5 * delta));
+    camera.lookAt(focus);
   });
 
-  return <group ref={player} visible={!firstPerson} position={[startPosition.x, terrainHeight(startPosition.x, startPosition.z), startPosition.z]} scale={model.scale} dispose={null}>
+  return <group ref={player} position={[startPosition.x, terrainHeight(startPosition.x, startPosition.z), startPosition.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
-    {!firstPerson && <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
+    <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <span className="player-name-tag">나</span>
-    </Html>}
+    </Html>
   </group>;
 }
 
@@ -487,7 +478,7 @@ function RemoteWanderer({ player }: { player: PlayerSnapshot }) {
   return <group ref={group} position={[player.x, terrainHeight(player.x, player.z), player.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
     <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
-      <span className="player-name-tag">{player.name}</span>
+      <span className="player-name-tag">{displayWandererName(player.name)}</span>
     </Html>
   </group>;
 }
@@ -497,11 +488,13 @@ function Scene({
   onPosition,
   remotePlayers,
   startPosition,
+  touchInput,
 }: {
   onPlayerMove: () => void;
   onPosition: (x: number, z: number, rotation: number) => void;
   remotePlayers: PlayerSnapshot[];
   startPosition: { x: number; z: number };
+  touchInput: MutableRefObject<MovementInput>;
 }) {
   return <>
     <color attach="background" args={['#899a80']} />
@@ -511,7 +504,7 @@ function Scene({
     <directionalLight position={[-35, 48, 24]} intensity={2.35} color="#ffe9bd" castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-88} shadow-camera-right={88} shadow-camera-top={88} shadow-camera-bottom={-88} shadow-bias={-0.00018} shadow-normalBias={0.025} />
     <BlenderWorldMap /><ForestFloor /><BambooGroves />
     <Suspense fallback={null}>
-      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} />
+      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} touchInput={touchInput} />
       {remotePlayers.map(player => <RemoteWanderer key={player.id} player={player} />)}
     </Suspense>
   </>;
@@ -527,8 +520,12 @@ function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
   const [startPosition, setStartPosition] = useState({ x: 2.15, z: 1.7 });
+  const touchInput = useRef<MovementInput>({ forward: 0, strafe: 0 });
+  const joystickPointer = useRef<number | null>(null);
+  const [joystickVisual, setJoystickVisual] = useState({ x: 0, y: 0 });
   const roomRef = useRef<Room<BambooWorldState> | null>(null);
   const selfSpawned = useRef(false);
+  const intentionalLeaveRef = useRef(false);
   const markMoved = useCallback(() => setHasMoved(true), []);
   useEffect(() => {
     if (!joinRequest) return;
@@ -548,10 +545,11 @@ function App() {
       joinedRoom = connectedRoom;
       if (!active) { await connectedRoom.leave(); return; }
       roomRef.current = connectedRoom;
+      intentionalLeaveRef.current = false;
       setConnection('connected');
       setServerPickerOpen(false);
       connectedRoom.onLeave(() => {
-        if (active) {
+        if (active && !intentionalLeaveRef.current) {
           roomRef.current = null;
           setConnection('offline');
         }
@@ -618,6 +616,7 @@ function App() {
     setJoinRequest(current => ({ roomName, attempt: (current?.attempt ?? 0) + 1 }));
   }, []);
   const returnToSolo = useCallback(() => {
+    intentionalLeaveRef.current = true;
     roomRef.current = null;
     playersRef.current.clear();
     setPlayerIds([]);
@@ -639,15 +638,48 @@ function App() {
     roomRef.current.send('chat', { text });
     setChatText('');
   }, [chatText]);
+  const updateJoystick = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (joystickPointer.current !== event.pointerId) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const radius = bounds.width * 0.34;
+    const dx = event.clientX - (bounds.left + bounds.width / 2);
+    const dy = event.clientY - (bounds.top + bounds.height / 2);
+    const length = Math.hypot(dx, dy);
+    const deadZone = 0.12;
+    const radialStrength = Math.min(length / radius, 1);
+    const inputStrength = Math.max(0, (radialStrength - deadZone) / (1 - deadZone));
+    touchInput.current.strafe = length > 0 ? (dx / length) * inputStrength : 0;
+    touchInput.current.forward = length > 0 ? (-dy / length) * inputStrength : 0;
+    setJoystickVisual({ x: touchInput.current.strafe * 23, y: -touchInput.current.forward * 23 });
+  }, []);
+  const startJoystick = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    joystickPointer.current = event.pointerId;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    updateJoystick(event);
+  }, [updateJoystick]);
+  const stopJoystick = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (joystickPointer.current !== event.pointerId) return;
+    joystickPointer.current = null;
+    touchInput.current.forward = 0;
+    touchInput.current.strafe = 0;
+    setJoystickVisual({ x: 0, y: 0 });
+  }, []);
   return <main className="world-shell">
     <Canvas shadows dpr={[1, 1.5]} camera={{ position: [17, 18, 25], fov: 52, near: 0.1, far: 240 }}>
-      <Scene onPlayerMove={markMoved} onPosition={publishPosition} remotePlayers={remotePlayers} startPosition={startPosition} />
+      <Scene onPlayerMove={markMoved} onPosition={publishPosition} remotePlayers={remotePlayers} startPosition={startPosition} touchInput={touchInput} />
     </Canvas>
+    <div className="mobile-controls" aria-label="모바일 이동 조작">
+      <div className="mobile-joystick" role="application" aria-label="움직일 방향을 조작하세요" onPointerDown={startJoystick} onPointerMove={updateJoystick} onPointerUp={stopJoystick} onPointerCancel={stopJoystick} onLostPointerCapture={stopJoystick}>
+        <span className="joystick-knob" style={{ transform: `translate(${joystickVisual.x}px, ${joystickVisual.y}px)` }}>●</span>
+        <small className="joystick-hint">끝까지 밀면 뛰기</small>
+      </div>
+    </div>
     <header className="world-brand"><span className="brand-mark">竹</span><div><strong>BAMBOO</strong><small>대나무숲 · 첫 번째 산책</small></div></header>
     <div className="world-status">
       <span className={`status-dot ${connection}`} />
-      {connection === 'connected' ? '온라인 · 숲을 탐험하고 있어요' : connection === 'connecting' ? '숲에 연결 중…' : connection === 'offline' ? '서버 연결 실패' : '혼자 산책 중'}
-      {connection === 'connected' && <><i /> 함께 걷는 사람 {remotePlayers.length}명</>}
+      <span className="status-copy">{connection === 'connected' ? '온라인 · 숲을 탐험하고 있어요' : connection === 'connecting' ? '숲에 연결 중…' : connection === 'offline' ? '서버 연결 실패' : '혼자 산책 중'}</span>
+      {connection === 'connected' && <span className="status-player-count"><i /> 함께 걷는 사람 {remotePlayers.length}명</span>}
       {(connection === 'solo' || connection === 'offline') && <button className="status-action" onClick={() => setServerPickerOpen(true)}>서버 선택</button>}
       {connection === 'connected' && <button className="status-action" onClick={returnToSolo}>혼자 산책</button>}
     </div>
@@ -655,7 +687,7 @@ function App() {
     {connection === 'connected' && <aside className="world-chat" aria-label="숲 속 채팅">
       <div className="chat-heading"><span>숲 속 대화</span><small>{connection === 'connected' ? '실시간' : '연결 대기 중'}</small></div>
       <div className="chat-messages" aria-live="polite">
-        {chatMessages.length === 0 ? <p className="chat-empty">첫 인사를 남겨보세요.</p> : chatMessages.map((message, index) => <p className="chat-message" key={`${message.id}-${message.sentAt}-${index}`}><b>{message.name}</b><span>{message.text}</span></p>)}
+        {chatMessages.length === 0 ? <p className="chat-empty">첫 인사를 남겨보세요.</p> : chatMessages.map((message, index) => <p className="chat-message" key={`${message.id}-${message.sentAt}-${index}`}><b>{message.id === roomRef.current?.sessionId ? '나' : displayWandererName(message.name)}</b><span>{message.text}</span></p>)}
       </div>
       <form onSubmit={sendChat} className="chat-form">
         <input value={chatText} onChange={event => setChatText(event.target.value.slice(0, 160))} maxLength={160} placeholder={connection === 'connected' ? '조용히 한마디…' : '서버 연결 후 채팅 가능'} disabled={connection !== 'connected'} aria-label="채팅 메시지" />
@@ -675,7 +707,7 @@ function App() {
         </button>
       </section>
     </div>}
-    <div className="world-controls"><span><b>W A S D</b> 카메라 방향 이동</span><span><b>Shift</b> 달리기</span><span><b>마우스 드래그</b> 시점 회전</span><span><b>V</b> 1·3인칭 전환</span><span><b>스크롤</b> 거리 조절</span><span className="live-label">WORLD PREVIEW</span></div>
+    <div className="world-controls"><span><b>W A S D</b> 카메라 방향 이동</span><span><b>Shift</b> 달리기</span><span><b>마우스 드래그</b> 시점 회전</span><span><b>스크롤</b> 거리 조절</span><span className="live-label">WORLD PREVIEW</span></div>
     <div className="world-vignette" />
   </main>;
 }

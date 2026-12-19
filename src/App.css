@@ -9,6 +9,7 @@
 
 .world-shell canvas { display: block; touch-action: none; cursor: grab; }
 .world-shell canvas:active { cursor: grabbing; }
+.mobile-controls { display: none; }
 .world-vignette {
   position: absolute;
   inset: 0;
@@ -72,4 +73,12 @@
   .world-caption p { max-width: 250px; line-height: 1.8; }
   .world-controls { left: 22px; right: 22px; bottom: 22px; gap: 13px; flex-wrap: wrap; font-size: 9px; }
   .live-label { display: none; }
+}
+@media (pointer: coarse) and (max-width: 900px) {
+  .world-controls { display: none; }
+  .mobile-controls { position: absolute; z-index: 4; inset: auto 20px 22px 20px; display: flex; align-items: end; justify-content: flex-start; pointer-events: none; }
+  .mobile-joystick { position: relative; display: grid; width: 118px; height: 118px; place-items: center; border: 1px solid rgba(245, 242, 223, .35); border-radius: 50%; background: rgba(27, 41, 31, .28); box-shadow: inset 0 0 24px rgba(255,255,255,.05); touch-action: none; pointer-events: auto; }
+  .mobile-joystick::before { position: absolute; width: 62px; height: 62px; border: 1px solid rgba(245, 242, 223, .2); border-radius: 50%; content: ''; }
+  .joystick-knob { z-index: 1; display: grid; width: 42px; height: 42px; place-items: center; border: 1px solid rgba(255,255,255,.42); border-radius: 50%; background: rgba(221, 226, 192, .52); color: rgba(255,255,255,.8); font-size: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); pointer-events: none; }
+  .joystick-hint { position: absolute; bottom: -19px; color: rgba(255,255,244,.78); font-size: 9px; white-space: nowrap; text-shadow: 0 1px 5px rgba(0,0,0,.5); pointer-events: none; }
 }
