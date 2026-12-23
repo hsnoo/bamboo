@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Callbacks, Client, type Room } from '@colyseus/sdk';
-import { Html, useGLTF } from '@react-three/drei';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import type { BambooWorldState, NetworkPlayer } from './shared/worldState';
 import { PLAYER_WORLD_LIMIT } from './shared/worldConstants';
@@ -9,6 +9,8 @@ import { canWalkGame as canWalk, gameWalkHeight as walkHeight } from './scene/ga
 import { HealingBasinEnvironment } from './scene/HealingBasinEnvironment';
 import type { HealingBasinScene } from './scene/buildHealingBasinScene';
 import { describeWorldTime, WorldClock } from './shared/worldClock';
+import { useExplorerModel } from './characters/useExplorerModel';
+import { LanternLightPool, LanternMarker, type LanternRegistry } from './characters/LanternSystem';
 import './App.css';
 
 const BASIN_OFFSET = new THREE.Vector3(100, 0, 100);
@@ -28,14 +30,18 @@ function Wanderer({
   startPosition,
   touchInput,
   basin,
+  lanterns,
+  worldClock,
 }: {
   onMove: () => void;
   onPosition: (x: number, z: number, rotation: number) => void;
   startPosition: { x: number; z: number };
   touchInput: MutableRefObject<MovementInput>;
   basin: MutableRefObject<HealingBasinScene | null>;
+  lanterns: LanternRegistry;
+  worldClock: WorldClock;
 }) {
-  const { scene } = useGLTF('/models/characters/explorer.glb');
+  const model = useExplorerModel();
   const player = useRef<THREE.Group>(null);
   const keys = useRef(new Set<string>());
   const heading = useRef(0);
@@ -49,21 +55,6 @@ function Wanderer({
   const networkAccumulator = useRef(0);
   const networkDirty = useRef(false);
   const { camera, gl } = useThree();
-  const model = useMemo(() => {
-    const clone = scene.clone(true);
-    clone.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(clone);
-    const size = bounds.getSize(new THREE.Vector3());
-    const center = bounds.getCenter(new THREE.Vector3());
-    clone.position.set(-center.x, -bounds.min.y, -center.z);
-    clone.traverse(object => {
-      if (object instanceof THREE.Mesh) {
-        object.castShadow = true;
-        object.receiveShadow = true;
-      }
-    });
-    return { clone, scale: 3.05 / Math.max(size.y, 0.001) };
-  }, [scene]);
   useEffect(() => {
     if (!player.current) return;
     player.current.position.set(startPosition.x, walkHeight(startPosition.x, startPosition.z), startPosition.z);
@@ -172,31 +163,22 @@ function Wanderer({
       camera.position.copy(cameraCheck.current).sub(BASIN_OFFSET);
     }
     camera.lookAt(focus);
-  });
+  }, -2);
 
   return <group ref={player} position={[startPosition.x, walkHeight(startPosition.x, startPosition.z), startPosition.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
+    <LanternMarker model={model} registry={lanterns} clock={worldClock} local />
     <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <span className="player-name-tag">나</span>
     </Html>
   </group>;
 }
 
-function RemoteWanderer({ player }: { player: PlayerSnapshot }) {
-  const { scene } = useGLTF('/models/characters/explorer.glb');
+function RemoteWanderer({ player, lanterns, worldClock }: {
+  player: PlayerSnapshot; lanterns: LanternRegistry; worldClock: WorldClock;
+}) {
+  const model = useExplorerModel();
   const group = useRef<THREE.Group>(null);
-  const model = useMemo(() => {
-    const clone = scene.clone(true);
-    clone.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(clone);
-    const size = bounds.getSize(new THREE.Vector3());
-    const center = bounds.getCenter(new THREE.Vector3());
-    clone.position.set(-center.x, -bounds.min.y, -center.z);
-    clone.traverse(object => {
-      if (object instanceof THREE.Mesh) { object.castShadow = true; object.receiveShadow = true; }
-    });
-    return { clone, scale: 3.05 / Math.max(size.y, 0.001) };
-  }, [scene]);
   useFrame(() => {
     if (!group.current) return;
     const samples = player.samples;
@@ -218,9 +200,10 @@ function RemoteWanderer({ player }: { player: PlayerSnapshot }) {
     const rotation = left.rotation + angleDelta * alpha;
     group.current.position.set(x, walkHeight(x, z), z);
     group.current.rotation.y = rotation;
-  });
+  }, -2);
   return <group ref={group} position={[player.x, walkHeight(player.x, player.z), player.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
+    <LanternMarker model={model} registry={lanterns} clock={worldClock} />
     <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <span className="player-name-tag">{displayWandererName(player.name)}</span>
     </Html>
@@ -243,12 +226,14 @@ function Scene({
   worldClock: WorldClock;
 }) {
   const basin = useRef<HealingBasinScene>(null);
+  const lanterns = useMemo<LanternRegistry>(() => new Map(), []);
   return <>
     <HealingBasinEnvironment worldClock={worldClock} controllerRef={basin} />
     <Suspense fallback={null}>
-      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} touchInput={touchInput} basin={basin} />
-      {remotePlayers.map(player => <RemoteWanderer key={player.id} player={player} />)}
+      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} touchInput={touchInput} basin={basin} lanterns={lanterns} worldClock={worldClock} />
+      {remotePlayers.map(player => <RemoteWanderer key={player.id} player={player} lanterns={lanterns} worldClock={worldClock} />)}
     </Suspense>
+    <LanternLightPool registry={lanterns} clock={worldClock} />
   </>;
 }
 
