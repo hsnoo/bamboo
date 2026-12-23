@@ -1,290 +1,17 @@
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Callbacks, Client, type Room } from '@colyseus/sdk';
 import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BambooWorldState, NetworkPlayer } from './shared/worldState';
-import { PLAYER_WORLD_LIMIT, WORLD_SIZE } from './shared/worldConstants';
+import { PLAYER_WORLD_LIMIT } from './shared/worldConstants';
+import { canWalkGame as canWalk, gameWalkHeight as walkHeight } from './scene/gameCoordinates';
+import { HealingBasinEnvironment } from './scene/HealingBasinEnvironment';
+import type { HealingBasinScene } from './scene/buildHealingBasinScene';
+import { describeWorldTime, WorldClock } from './shared/worldClock';
 import './App.css';
 
-const WORLD = WORLD_SIZE;
-
-function terrainHeight(x: number, z: number) {
-  let height = 0.58 * Math.sin(x * 0.043) * Math.cos(z * 0.037)
-    + 0.34 * Math.sin((x + z) * 0.073)
-    + 0.16 * Math.cos(x * 0.12 + z * 0.08);
-  const mounds: [number, number, number, number, number][] = [
-    [-58, 42, 0.62, 25, 22], [58, -38, 0.74, 27, 23],
-    [-30, -72, 0.48, 24, 18], [66, 68, 0.56, 22, 25],
-  ];
-  for (const [cx, cz, peak, sx, sz] of mounds) {
-    height += peak * Math.exp(-0.5 * (((x - cx) / sx) ** 2 + ((z - cz) / sz) ** 2));
-  }
-  return height;
-}
-
-function pathCenter(z: number) {
-  return Math.sin(z * 0.052) * 7 + Math.sin(z * 0.115) * 2;
-}
-
-function seededRandom(initial: number) {
-  let seed = initial;
-  return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-}
-
-function BlenderWorldMap() {
-  const { scene } = useGLTF('/models/environment/bamboo-world-map.glb');
-  useLayoutEffect(() => {
-    scene.traverse(object => {
-      if (object instanceof THREE.Mesh) {
-        object.receiveShadow = true;
-        object.castShadow = object.name === 'Forest Path';
-      }
-    });
-  }, [scene]);
-  return <primitive object={scene} />;
-}
-
-type BambooTemplate = {
-  name: string;
-  variant: number;
-  height: number;
-  radius: number;
-  stem: THREE.BufferGeometry;
-  branches: THREE.BufferGeometry;
-  leaves: THREE.BufferGeometry;
-  nodes: THREE.BufferGeometry;
-  stemMaterial: THREE.Material;
-  branchMaterial: THREE.Material;
-  leafMaterial: THREE.Material;
-  nodeMaterial: THREE.Material;
-};
-type BambooPlacement = { x: number; z: number; y: number; scale: number; rotation: number; variant: number };
-
-function BambooGroves() {
-  const { scene } = useGLTF('/models/environment/bamboo-design.glb');
-  const stemMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
-  const nodeMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
-  const branchMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
-  const leafMeshes = useRef<(THREE.InstancedMesh | null)[]>([]);
-  const templates = useMemo<BambooTemplate[]>(() => {
-    scene.updateMatrixWorld(true);
-    const allMeshes: THREE.Mesh[] = [];
-    scene.traverse(object => { if (object instanceof THREE.Mesh) allMeshes.push(object); });
-    const names = ['01 | slender young bamboo', '02 | mature bamboo', '03 | tall broad bamboo'];
-    return names.flatMap((name, variant) => {
-      const matches = allMeshes.filter(mesh => mesh.name.startsWith(name));
-      const find = (...suffixes: string[]) => matches.find(mesh => suffixes.some(suffix => mesh.name.includes(suffix)));
-      const stemSource = find('segmented culm', 'internodes and fiber surface');
-      const branchSource = find('fine branches', 'twigs');
-      const leafSource = find('pointed leaf sprays', 'pointed foliage');
-      const collarSources = matches.filter(mesh => mesh.name.includes('raised node collar'));
-      if (!stemSource || !branchSource || !leafSource || collarSources.length === 0) {
-        console.error(`Incomplete bamboo GLB variant: ${name}`, matches.map(mesh => mesh.name));
-        return [];
-      }
-      const stemBounds = new THREE.Box3().setFromObject(stemSource);
-      const base = new THREE.Vector3(
-        (stemBounds.min.x + stemBounds.max.x) * 0.5,
-        stemBounds.min.y,
-        (stemBounds.min.z + stemBounds.max.z) * 0.5,
-      );
-      const localGeometry = (mesh: THREE.Mesh) => {
-        const geometry = mesh.geometry.clone();
-        geometry.applyMatrix4(mesh.matrixWorld);
-        geometry.translate(-base.x, -base.y, -base.z);
-        return geometry;
-      };
-      const collarGeometries = collarSources.map(localGeometry);
-      const nodes = mergeGeometries(collarGeometries, false);
-      if (!nodes) {
-        console.error(`Unable to combine bamboo node collars: ${name}`);
-        return [];
-      }
-      const leafMaterial = leafSource.material instanceof THREE.Material ? leafSource.material.clone() : leafSource.material[0].clone();
-      if (leafMaterial instanceof THREE.MeshStandardMaterial) leafMaterial.side = THREE.DoubleSide;
-      const size = stemBounds.getSize(new THREE.Vector3());
-      return {
-        name,
-        variant,
-        height: size.y,
-        radius: Math.max(size.x, size.z) * 0.5,
-        stem: localGeometry(stemSource),
-        branches: localGeometry(branchSource),
-        leaves: localGeometry(leafSource),
-        nodes,
-        stemMaterial: stemSource.material instanceof THREE.Material ? stemSource.material : stemSource.material[0],
-        branchMaterial: branchSource.material instanceof THREE.Material ? branchSource.material : branchSource.material[0],
-        leafMaterial,
-        nodeMaterial: collarSources[0].material instanceof THREE.Material ? collarSources[0].material : collarSources[0].material[0],
-      };
-    });
-  }, [scene]);
-
-  const data = useMemo(() => {
-    const rand = seededRandom(4821);
-    const mapScale = WORLD / 150;
-    const clusters: [number, number, number][] = [
-      [-43, -42, 15], [-14, -48, 12], [29, -40, 16],
-      [-46, 13, 15], [-12, 35, 13], [35, 27, 17], [-3, -1, 12],
-    ].map(([x, z, radius]) => [x * mapScale, z * mapScale, radius]);
-    const stalks: BambooPlacement[] = [];
-    for (const [cx, cz, radius] of clusters) {
-      const attempts = Math.round(radius * radius * 2.9);
-      for (let i = 0; i < attempts; i++) {
-        const angle = rand() * Math.PI * 2;
-        const distance = Math.sqrt(rand()) * radius;
-        const x = cx + Math.cos(angle) * distance + (rand() - 0.5) * 1.5;
-        const z = cz + Math.sin(angle) * distance + (rand() - 0.5) * 1.5;
-        if (Math.abs(x) > 72 || Math.abs(z) > 72) continue;
-        if (Math.abs(x - pathCenter(z)) < 5.4) continue;
-        if (Math.hypot(x - 2.15, z - 1.7) < 9) continue;
-        if (Math.hypot(x - cx, z - cz) < 2 && rand() < 0.3) continue;
-        if (rand() > 0.38) continue;
-        stalks.push({ x, z, y: terrainHeight(x, z), scale: 0.82 + rand() * 0.58, rotation: rand() * Math.PI * 2, variant: Math.floor(rand() * 3) });
-      }
-    }
-    return stalks;
-  }, []);
-
-  const placementsByVariant = useMemo(() => templates.map(template => data.filter(stalk => stalk.variant === template.variant)), [data, templates]);
-
-  useLayoutEffect(() => {
-    if (stemMeshes.current.length < templates.length) return;
-    const stem = new THREE.Object3D();
-    placementsByVariant.forEach((placements, variant) => {
-      const stemMesh = stemMeshes.current[variant];
-      const nodeMesh = nodeMeshes.current[variant];
-      const branchMesh = branchMeshes.current[variant];
-      const leafMesh = leafMeshes.current[variant];
-      if (!stemMesh || !nodeMesh || !branchMesh || !leafMesh) return;
-      placements.forEach((stalk, index) => {
-        stem.position.set(stalk.x, stalk.y, stalk.z);
-        stem.rotation.set(0, stalk.rotation, 0);
-        stem.scale.setScalar(stalk.scale);
-        stem.updateMatrix();
-        stemMesh.setMatrixAt(index, stem.matrix);
-        nodeMesh.setMatrixAt(index, stem.matrix);
-        branchMesh.setMatrixAt(index, stem.matrix);
-        leafMesh.setMatrixAt(index, stem.matrix);
-      });
-      for (const mesh of [stemMesh, nodeMesh, branchMesh, leafMesh]) {
-        mesh.count = placements.length;
-        mesh.instanceMatrix.needsUpdate = true;
-      }
-    });
-  }, [placementsByVariant, templates.length]);
-
-  return <group>
-    {templates.map((template, index) => {
-      const count = placementsByVariant[index].length;
-      return <group key={template.name}>
-        <instancedMesh ref={mesh => { stemMeshes.current[index] = mesh; }} args={[template.stem, template.stemMaterial, count]} castShadow receiveShadow />
-        <instancedMesh ref={mesh => { nodeMeshes.current[index] = mesh; }} args={[template.nodes, template.nodeMaterial, count]} castShadow receiveShadow />
-        <instancedMesh ref={mesh => { branchMeshes.current[index] = mesh; }} args={[template.branches, template.branchMaterial, count]} />
-        <instancedMesh ref={mesh => { leafMeshes.current[index] = mesh; }} args={[template.leaves, template.leafMaterial, count]} />
-      </group>;
-    })}
-  </group>;
-}
-
-function createGrassGeometry() {
-  const geometry = new THREE.BufferGeometry();
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  const base = new THREE.Color('#82985a');
-  const tip = new THREE.Color('#b2ba78');
-  const bladeCount = 5;
-  const segments = 3;
-  for (let blade = 0; blade < bladeCount; blade++) {
-    const angle = (blade / bladeCount) * Math.PI * 2;
-    const outwardX = Math.cos(angle);
-    const outwardZ = Math.sin(angle);
-    const sideX = -outwardZ;
-    const sideZ = outwardX;
-    const width = 0.11 + (blade % 2) * 0.018;
-    const offset = positions.length / 3;
-    for (let segment = 0; segment <= segments; segment++) {
-      const t = segment / segments;
-      const centerX = outwardX * 0.3 * t * t;
-      const centerZ = outwardZ * 0.3 * t * t;
-      const halfWidth = width * (1 - t) + 0.003;
-      positions.push(centerX - sideX * halfWidth, t * 0.92, centerZ - sideZ * halfWidth);
-      positions.push(centerX + sideX * halfWidth, t * 0.92, centerZ + sideZ * halfWidth);
-      const color = base.clone().lerp(tip, t * 0.72);
-      colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
-      if (segment < segments) {
-        const a = offset + segment * 2;
-        indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-    }
-  }
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function ForestFloor() {
-  const grass = useRef<THREE.InstancedMesh>(null);
-  const leaves = useRef<THREE.InstancedMesh>(null);
-  const rocks = useRef<THREE.InstancedMesh>(null);
-  const grassGeometry = useMemo(() => createGrassGeometry(), []);
-  const scatter = useMemo(() => {
-    const rand = seededRandom(831);
-    const blades: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
-    const litter: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
-    const stones: { x: number; z: number; y: number; size: number; rotation: number; color: THREE.Color }[] = [];
-    const colors = ['#879d5d', '#789452', '#9ca968', '#6d894b', '#a8ad70'];
-    for (let i = 0; i < 16000; i++) {
-      const x = (rand() - 0.5) * (WORLD - 4);
-      const z = (rand() - 0.5) * (WORLD - 4);
-      if (Math.abs(x - pathCenter(z)) < 4.2) continue;
-      const size = 0.14 + rand() * 0.4;
-      blades.push({ x, z, y: terrainHeight(x, z), size, rotation: rand() * Math.PI * 2, color: new THREE.Color(colors[Math.floor(rand() * colors.length)]).multiplyScalar(0.94 + rand() * 0.12) });
-      if (i < 3000) litter.push({ x: x + (rand() - 0.5) * 0.55, z: z + (rand() - 0.5) * 0.55, y: terrainHeight(x, z) + 0.025, size: 0.12 + rand() * 0.28, rotation: rand() * Math.PI, color: new THREE.Color(['#a88755', '#c2a96c', '#8e9a59', '#b69a61'][Math.floor(rand() * 4)]).multiplyScalar(0.9 + rand() * 0.16) });
-      if (i < 300) stones.push({ x, z, y: terrainHeight(x, z), size: 0.13 + rand() * 0.3, rotation: rand() * Math.PI, color: new THREE.Color(['#b6ad96', '#c7b99c', '#9e9d88', '#aaa184'][Math.floor(rand() * 4)]) });
-    }
-    return { blades, litter, stones };
-  }, []);
-
-  useLayoutEffect(() => {
-    const dummy = new THREE.Object3D();
-    const place = (mesh: THREE.InstancedMesh | null, items: typeof scatter.blades, type: 'grass' | 'leaf' | 'rock') => {
-      if (!mesh) return;
-      items.forEach((item, index) => {
-        dummy.position.set(item.x, item.y + (type === 'grass' ? 0.006 : item.size * (type === 'rock' ? 0.13 : 0.025)), item.z);
-        dummy.rotation.set(type === 'leaf' ? -Math.PI / 2 : 0, item.rotation, type === 'leaf' ? (item.rotation % 0.4) : 0);
-        if (type === 'grass') dummy.scale.set(item.size, item.size * 1.1, item.size);
-        else if (type === 'leaf') dummy.scale.set(item.size * 0.55, item.size * 0.18, item.size);
-        else dummy.scale.set(item.size * 1.35, item.size * 0.48, item.size);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(index, dummy.matrix);
-        mesh.setColorAt(index, item.color);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    };
-    place(grass.current, scatter.blades, 'grass');
-    place(leaves.current, scatter.litter, 'leaf');
-    place(rocks.current, scatter.stones, 'rock');
-  }, [scatter]);
-
-  return <>
-    <instancedMesh ref={grass} args={[undefined, undefined, scatter.blades.length]}>
-      <primitive object={grassGeometry} attach="geometry" /><meshStandardMaterial color="#ffffff" vertexColors roughness={0.88} side={THREE.DoubleSide} />
-    </instancedMesh>
-    <instancedMesh ref={leaves} args={[undefined, undefined, scatter.litter.length]} receiveShadow>
-      <planeGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" roughness={1} side={THREE.DoubleSide} />
-    </instancedMesh>
-    <instancedMesh ref={rocks} args={[undefined, undefined, scatter.stones.length]} castShadow receiveShadow>
-      <icosahedronGeometry args={[1, 1]} /><meshStandardMaterial color="#ffffff" roughness={0.96} />
-    </instancedMesh>
-  </>;
-}
+const BASIN_OFFSET = new THREE.Vector3(100, 0, 100);
 
 type PlayerSample = { time: number; x: number; z: number; rotation: number };
 type PlayerSnapshot = { id: string; name: string; x: number; z: number; rotation: number; samples: PlayerSample[] };
@@ -300,11 +27,13 @@ function Wanderer({
   onPosition,
   startPosition,
   touchInput,
+  basin,
 }: {
   onMove: () => void;
   onPosition: (x: number, z: number, rotation: number) => void;
   startPosition: { x: number; z: number };
   touchInput: MutableRefObject<MovementInput>;
+  basin: MutableRefObject<HealingBasinScene | null>;
 }) {
   const { scene } = useGLTF('/models/characters/explorer.glb');
   const player = useRef<THREE.Group>(null);
@@ -313,6 +42,7 @@ function Wanderer({
   const cameraYaw = useRef(0);
   const cameraPitch = useRef(0.28);
   const cameraDistance = useRef(8.5);
+  const cameraCheck = useRef(new THREE.Vector3());
   const dragging = useRef(false);
   const previousPointer = useRef({ x: 0, y: 0 });
   const moved = useRef(false);
@@ -336,7 +66,7 @@ function Wanderer({
   }, [scene]);
   useEffect(() => {
     if (!player.current) return;
-    player.current.position.set(startPosition.x, terrainHeight(startPosition.x, startPosition.z), startPosition.z);
+    player.current.position.set(startPosition.x, walkHeight(startPosition.x, startPosition.z), startPosition.z);
   }, [startPosition.x, startPosition.z]);
 
   useEffect(() => {
@@ -405,12 +135,19 @@ function Wanderer({
       const speed = input.has('ShiftLeft') || input.has('ShiftRight') || touchStrength >= 0.82 ? 7.2 : 4.1;
       const dx = (-Math.sin(cameraYaw.current) * f + Math.cos(cameraYaw.current) * s) * speed * delta;
       const dz = (-Math.cos(cameraYaw.current) * f - Math.sin(cameraYaw.current) * s) * speed * delta;
-      group.position.x = THREE.MathUtils.clamp(group.position.x + dx, -PLAYER_WORLD_LIMIT, PLAYER_WORLD_LIMIT);
-      group.position.z = THREE.MathUtils.clamp(group.position.z + dz, -PLAYER_WORLD_LIMIT, PLAYER_WORLD_LIMIT);
+      const nextX = THREE.MathUtils.clamp(group.position.x + dx, -PLAYER_WORLD_LIMIT, PLAYER_WORLD_LIMIT);
+      const nextZ = THREE.MathUtils.clamp(group.position.z + dz, -PLAYER_WORLD_LIMIT, PLAYER_WORLD_LIMIT);
+      if (canWalk(nextX, nextZ)) {
+        group.position.x = nextX;
+        group.position.z = nextZ;
+      } else {
+        if (canWalk(nextX, group.position.z)) group.position.x = nextX;
+        if (canWalk(group.position.x, nextZ)) group.position.z = nextZ;
+      }
       heading.current = Math.atan2(dx, dz);
       const angleDelta = THREE.MathUtils.euclideanModulo(heading.current - group.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
       group.rotation.y += angleDelta * (1 - Math.exp(-12 * delta));
-      group.position.y = terrainHeight(group.position.x, group.position.z);
+      group.position.y = walkHeight(group.position.x, group.position.z);
       if (!moved.current) { moved.current = true; onMove(); }
     }
     networkAccumulator.current += Math.min(delta, 0.1);
@@ -427,10 +164,17 @@ function Wanderer({
       focus.z + Math.cos(cameraYaw.current) * horizontal,
     );
     camera.position.lerp(desired, 1 - Math.exp(-5 * delta));
+    // The legacy game is centered at (0, 0), while the basin uses 0–200 coordinates.
+    const clampCamera = basin.current?.cameraController?.clampCamera;
+    if (clampCamera) {
+      cameraCheck.current.copy(camera.position).add(BASIN_OFFSET);
+      clampCamera(cameraCheck.current);
+      camera.position.copy(cameraCheck.current).sub(BASIN_OFFSET);
+    }
     camera.lookAt(focus);
   });
 
-  return <group ref={player} position={[startPosition.x, terrainHeight(startPosition.x, startPosition.z), startPosition.z]} scale={model.scale} dispose={null}>
+  return <group ref={player} position={[startPosition.x, walkHeight(startPosition.x, startPosition.z), startPosition.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
     <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <span className="player-name-tag">나</span>
@@ -472,10 +216,10 @@ function RemoteWanderer({ player }: { player: PlayerSnapshot }) {
     const z = THREE.MathUtils.lerp(left.z, right.z, alpha);
     const angleDelta = THREE.MathUtils.euclideanModulo(right.rotation - left.rotation + Math.PI, Math.PI * 2) - Math.PI;
     const rotation = left.rotation + angleDelta * alpha;
-    group.current.position.set(x, terrainHeight(x, z), z);
+    group.current.position.set(x, walkHeight(x, z), z);
     group.current.rotation.y = rotation;
   });
-  return <group ref={group} position={[player.x, terrainHeight(player.x, player.z), player.z]} scale={model.scale} dispose={null}>
+  return <group ref={group} position={[player.x, walkHeight(player.x, player.z), player.z]} scale={model.scale} dispose={null}>
     <primitive object={model.clone} />
     <Html position={[0, 1.15, 0]} center distanceFactor={12} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <span className="player-name-tag">{displayWandererName(player.name)}</span>
@@ -489,22 +233,20 @@ function Scene({
   remotePlayers,
   startPosition,
   touchInput,
+  worldClock,
 }: {
   onPlayerMove: () => void;
   onPosition: (x: number, z: number, rotation: number) => void;
   remotePlayers: PlayerSnapshot[];
   startPosition: { x: number; z: number };
   touchInput: MutableRefObject<MovementInput>;
+  worldClock: WorldClock;
 }) {
+  const basin = useRef<HealingBasinScene>(null);
   return <>
-    <color attach="background" args={['#899a80']} />
-    <fog attach="fog" args={['#899a80', 55, 178]} />
-    <ambientLight intensity={0.48} color="#dce4c9" />
-    <hemisphereLight args={['#dce8d5', '#3d4931', 1.05]} />
-    <directionalLight position={[-35, 48, 24]} intensity={2.35} color="#ffe9bd" castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-88} shadow-camera-right={88} shadow-camera-top={88} shadow-camera-bottom={-88} shadow-bias={-0.00018} shadow-normalBias={0.025} />
-    <BlenderWorldMap /><ForestFloor /><BambooGroves />
+    <HealingBasinEnvironment worldClock={worldClock} controllerRef={basin} />
     <Suspense fallback={null}>
-      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} touchInput={touchInput} />
+      <Wanderer onMove={onPlayerMove} onPosition={onPosition} startPosition={startPosition} touchInput={touchInput} basin={basin} />
       {remotePlayers.map(player => <RemoteWanderer key={player.id} player={player} />)}
     </Suspense>
   </>;
@@ -512,6 +254,8 @@ function Scene({
 
 function App() {
   const [hasMoved, setHasMoved] = useState(false);
+  const [worldClock] = useState(() => new WorldClock());
+  const [clockDisplay, setClockDisplay] = useState(() => describeWorldTime(worldClock.phaseAt()));
   const [connection, setConnection] = useState<'solo' | 'connecting' | 'connected' | 'offline'>('solo');
   const [joinRequest, setJoinRequest] = useState<{ roomName: string; attempt: number } | null>(null);
   const [serverPickerOpen, setServerPickerOpen] = useState(false);
@@ -527,6 +271,13 @@ function App() {
   const selfSpawned = useRef(false);
   const intentionalLeaveRef = useRef(false);
   const markMoved = useCallback(() => setHasMoved(true), []);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const display = describeWorldTime(worldClock.phaseAt());
+      setClockDisplay(previous => previous.time === display.time && previous.period === display.period ? previous : display);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [worldClock]);
   useEffect(() => {
     if (!joinRequest) return;
     let active = true;
@@ -558,51 +309,66 @@ function App() {
         if (typeof message.text !== 'string' || typeof message.name !== 'string') return;
         setChatMessages(current => [...current, message].slice(-6));
       });
-      try {
-        const callbacks = Callbacks.get(connectedRoom);
-        const observedPlayers = new Set<string>();
-        const syncPlayer = (player: NetworkPlayer, id: string) => {
-          if (id === connectedRoom.sessionId) {
-            if (!selfSpawned.current) {
-              selfSpawned.current = true;
-              setStartPosition({ x: player.x, z: player.z });
+      const initializeState = () => {
+        if (!active) return;
+        try {
+          const callbacks = Callbacks.get(connectedRoom);
+          let lastDayTime = -1, lastDayLength = -1;
+          const syncClock = () => {
+            const { dayTimeMs, dayLengthMs } = connectedRoom.state;
+            if (dayTimeMs === lastDayTime && dayLengthMs === lastDayLength) return;
+            lastDayTime = dayTimeMs;
+            lastDayLength = dayLengthMs;
+            worldClock.synchronize(dayTimeMs, dayLengthMs);
+          };
+          syncClock();
+          callbacks.onChange(connectedRoom.state, syncClock);
+          const observedPlayers = new Set<string>();
+          const syncPlayer = (player: NetworkPlayer, id: string) => {
+            if (id === connectedRoom.sessionId) {
+              if (!selfSpawned.current) {
+                selfSpawned.current = true;
+                setStartPosition({ x: player.x, z: player.z });
+              }
+              return;
             }
-            return;
-          }
-          const now = performance.now();
-          const existing = playersRef.current.get(id);
-          if (existing) {
-            if (existing.x === player.x && existing.z === player.z && existing.rotation === player.rotation && existing.name === player.name) return;
-            existing.name = player.name;
-            existing.x = player.x;
-            existing.z = player.z;
-            existing.rotation = player.rotation;
-            existing.samples.push({ time: now, x: player.x, z: player.z, rotation: player.rotation });
-            if (existing.samples.length > 8) existing.samples.shift();
-          } else {
-            const first = { time: now - 100, x: player.x, z: player.z, rotation: player.rotation };
-            const latest = { time: now, x: player.x, z: player.z, rotation: player.rotation };
-            playersRef.current.set(id, { id, name: player.name, x: player.x, z: player.z, rotation: player.rotation, samples: [first, latest] });
+            const now = performance.now();
+            const existing = playersRef.current.get(id);
+            if (existing) {
+              if (existing.x === player.x && existing.z === player.z && existing.rotation === player.rotation && existing.name === player.name) return;
+              existing.name = player.name;
+              existing.x = player.x;
+              existing.z = player.z;
+              existing.rotation = player.rotation;
+              existing.samples.push({ time: now, x: player.x, z: player.z, rotation: player.rotation });
+              if (existing.samples.length > 8) existing.samples.shift();
+            } else {
+              const first = { time: now - 100, x: player.x, z: player.z, rotation: player.rotation };
+              const latest = { time: now, x: player.x, z: player.z, rotation: player.rotation };
+              playersRef.current.set(id, { id, name: player.name, x: player.x, z: player.z, rotation: player.rotation, samples: [first, latest] });
+              setPlayerIds([...playersRef.current.keys()]);
+            }
+          };
+          const observePlayer = (player: NetworkPlayer, id: string) => {
+            syncPlayer(player, id);
+            if (id !== connectedRoom.sessionId && !observedPlayers.has(id)) {
+              observedPlayers.add(id);
+              callbacks.onChange(player, () => syncPlayer(player, id));
+            }
+          };
+          callbacks.onAdd('players', observePlayer);
+          callbacks.onRemove('players', (_player, id) => {
+            observedPlayers.delete(id);
+            playersRef.current.delete(id);
             setPlayerIds([...playersRef.current.keys()]);
-          }
-        };
-        const observePlayer = (player: NetworkPlayer, id: string) => {
-          syncPlayer(player, id);
-          if (id !== connectedRoom.sessionId && !observedPlayers.has(id)) {
-            observedPlayers.add(id);
-            callbacks.onChange(player, () => syncPlayer(player, id));
-          }
-        };
-        callbacks.onAdd('players', observePlayer);
-        callbacks.onRemove('players', (_player, id) => {
-          observedPlayers.delete(id);
-          playersRef.current.delete(id);
-          setPlayerIds([...playersRef.current.keys()]);
-        });
-        connectedRoom.state.players.forEach(observePlayer);
-      } catch (error) {
-        console.error('Multiplayer room joined, but player synchronization could not be initialized.', error);
-      }
+          });
+          connectedRoom.state.players.forEach(observePlayer);
+        } catch (error) {
+          console.error('Multiplayer room joined, but player synchronization could not be initialized.', error);
+        }
+      };
+      if (connectedRoom.state?.players) initializeState();
+      else connectedRoom.onStateChange.once(initializeState);
     };
     void connect();
     return () => {
@@ -610,7 +376,7 @@ function App() {
       roomRef.current = null;
       if (joinedRoom) void joinedRoom.leave();
     };
-  }, [joinRequest]);
+  }, [joinRequest, worldClock]);
   const chooseServer = useCallback((roomName: string) => {
     setConnection('connecting');
     setJoinRequest(current => ({ roomName, attempt: (current?.attempt ?? 0) + 1 }));
@@ -666,8 +432,8 @@ function App() {
     setJoystickVisual({ x: 0, y: 0 });
   }, []);
   return <main className="world-shell">
-    <Canvas shadows dpr={[1, 1.5]} camera={{ position: [17, 18, 25], fov: 52, near: 0.1, far: 240 }}>
-      <Scene onPlayerMove={markMoved} onPosition={publishPosition} remotePlayers={remotePlayers} startPosition={startPosition} touchInput={touchInput} />
+    <Canvas shadows="percentage" dpr={[1, 1.5]} camera={{ position: [17, 18, 25], fov: 52, near: 0.1, far: 1800 }}>
+      <Scene onPlayerMove={markMoved} onPosition={publishPosition} remotePlayers={remotePlayers} startPosition={startPosition} touchInput={touchInput} worldClock={worldClock} />
     </Canvas>
     <div className="mobile-controls" aria-label="모바일 이동 조작">
       <div className="mobile-joystick" role="application" aria-label="움직일 방향을 조작하세요" onPointerDown={startJoystick} onPointerMove={updateJoystick} onPointerUp={stopJoystick} onPointerCancel={stopJoystick} onLostPointerCapture={stopJoystick}>
@@ -676,6 +442,9 @@ function App() {
       </div>
     </div>
     <header className="world-brand"><span className="brand-mark">竹</span><div><strong>BAMBOO</strong><small>대나무숲 · 첫 번째 산책</small></div></header>
+    <div className="world-time" aria-label={`숲 시간 ${clockDisplay.time}, ${clockDisplay.period}`}>
+      <span>숲 시간</span><b>{clockDisplay.time}</b><span>· {clockDisplay.period}</span>
+    </div>
     <div className="world-status">
       <span className={`status-dot ${connection}`} />
       <span className="status-copy">{connection === 'connected' ? '온라인 · 숲을 탐험하고 있어요' : connection === 'connecting' ? '숲에 연결 중…' : connection === 'offline' ? '서버 연결 실패' : '혼자 산책 중'}</span>

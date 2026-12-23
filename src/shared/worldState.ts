@@ -11,6 +11,8 @@ export type NetworkPlayer = SchemaType<typeof NetworkPlayer>;
 
 export const BambooWorldState = schema({
   players: t.map(NetworkPlayer),
+  dayTimeMs: t.number(),
+  dayLengthMs: t.number(),
 }, 'BambooWorldState');
 
 export type BambooWorldState = SchemaType<typeof BambooWorldState>;

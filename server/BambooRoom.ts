@@ -1,6 +1,7 @@
 import { Room, type Client } from 'colyseus';
 import { BambooWorldState, NetworkPlayer } from '../src/shared/worldState.js';
 import { PLAYER_WORLD_LIMIT } from '../src/shared/worldConstants.js';
+import { CLOCK_SYNC_INTERVAL_MS, dayTimeMs, resolveDayLengthMs } from '../src/shared/worldClock.js';
 
 type PositionMessage = { x: number; z: number; rotation: number };
 
@@ -22,7 +23,13 @@ export class BambooRoom extends Room<{ state: BambooWorldState }> {
   state = new BambooWorldState();
   private readonly lastPositionAt = new Map<string, number>();
 
+  private syncDayClock() {
+    this.state.dayTimeMs = dayTimeMs(Date.now(), this.state.dayLengthMs);
+  }
+
   onJoin(client: Client) {
+    // New arrivals receive a fresh clock sample in the initial room state.
+    this.syncDayClock();
     const slot = this.state.players.size;
     const player = new NetworkPlayer();
     player.name = `산책자 ${String(Math.floor(Math.random() * 9000) + 1000)}`;
@@ -39,6 +46,11 @@ export class BambooRoom extends Room<{ state: BambooWorldState }> {
   }
 
   onCreate() {
+    // The wall-clock epoch keeps the cycle aligned across rooms and server restarts.
+    this.state.dayLengthMs = resolveDayLengthMs(process.env.WORLD_DAY_LENGTH_SECONDS);
+    this.syncDayClock();
+    this.clock.setInterval(() => this.syncDayClock(), CLOCK_SYNC_INTERVAL_MS);
+
     this.onMessage('move', (client, payload: unknown) => {
       const player = this.state.players.get(client.sessionId);
       if (!player || !isPositionMessage(payload)) return;

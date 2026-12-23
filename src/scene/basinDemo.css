@@ -1,0 +1,41 @@
+.basin-demo {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.basin-demo-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.basin-demo-panel {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid #c5d1bd66;
+  border-radius: 12px;
+  background: #23372bd9;
+  color: #f1f3df;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+.basin-demo-panel label {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.basin-demo-panel select {
+  padding: 4px;
+  border-radius: 5px;
+  background: #e5eadb;
+  color: #263a2d;
+}

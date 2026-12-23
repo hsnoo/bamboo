@@ -6,8 +6,13 @@
   "scripts": {
     "dev": "vite",
     "dev:server": "tsx watch server/index.ts",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && tsc -p tsconfig.scene.json && vite build",
     "lint": "oxlint",
+    "test:world": "tsx --test tools/tests/world.test.ts",
+    "test:basin": "tsx --test tools/tests/basin.test.ts tools/tests/sun-shadows.test.ts",
+    "test:clock": "tsx --test tools/tests/world-clock.test.ts",
+    "test:clock:room": "tsx --test tools/tests/world-clock-room.test.ts",
+    "test:layout": "tsx --test tools/tests/basin-layout.test.ts tools/tests/bamboo-scale.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
